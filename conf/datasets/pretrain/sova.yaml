@@ -1,0 +1,50 @@
+# conf/datasets/pretrain/sova.yaml
+
+name: sova_ruyoutube
+
+root: your/path/to/sova/RuYouTube
+
+# Configure which parts go into the train. (A part is a ZIP file.)
+parts:
+  start: 0
+  end: 35
+  exclude: []
+  list: null
+
+# Validation: a Parquet directory containing three datasets (MFCCs have already been computed).
+#   valid_small.parquet - Stage 1 (short segments)
+#   valid.parquet       - Stage 2 (medium)
+#   valid_all.parquet   - Stage 3 (entire eval)
+# The specific file is specified in conf/curriculum/stage*.yaml (eval_parquet).
+eval:
+  parquet_dir: ./ruyoutube_data/eval_part_mfcc
+  parquet_file: valid.parquet
+  max_samples: null
+  sample: null # null - the entire set
+  sample_seed: 42
+
+tokenizer_path: ./src/utils/tokenizer
+blank_token: "<blank>"
+
+# Loss Index for Curriculum Filtering (CSV: wav_path, duration_sec, loss).
+# null = filter by duration.
+loss_scan: ./src/utils/loss_results.csv
+
+# MFCC params (torchaudio.transforms.MFCC(**mfcc)).
+mfcc:
+  sample_rate: 16000
+  n_mfcc: 13
+  melkwargs:
+    n_fft: 400
+    win_length: 400
+    hop_length: 160
+    f_min: 0.0
+    f_max: 8000.0
+    n_mels: 32
+    center: false
+    normalized: false
+    mel_scale: slaney
+
+# Text Limits
+text:
+  min_chars: 3

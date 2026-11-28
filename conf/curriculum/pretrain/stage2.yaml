@@ -1,0 +1,25 @@
+# conf/curriculum/pretrain/stage2.yaml
+
+# Data filtering (used in ZipAudioDataset)
+max_audio_seconds: 12
+min_loss_threshold: 0.1
+max_loss_threshold: 8.0
+loss_filter: true
+buffer_size: 1024
+max_tokens: null
+shuffle: true
+alpha: 0.0
+loss_scan: ./src/utils/loss_results.csv
+eval_parquet: valid.parquet
+
+# Training settings (conf/trainer/hf_trainer.yaml)
+train:
+  max_steps: 36000
+  eval_steps: 4000
+  save_steps: 4000
+  load_best_model_at_end: true
+  per_device_train_batch_size: 32
+  gradient_accumulation_steps: 16
+  learning_rate: 7.0e-5
+  warmup_ratio: 0.15
+  lr_scheduler_type: cosine

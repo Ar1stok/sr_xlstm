@@ -3,15 +3,15 @@ repos:
     hooks:
       - id: isort
         name: isort
-        entry: isort src/ --skip=test_module.py,test_train.py,test_dataset.py,main_rtf.py,sova_csv.py,trash.py
+        entry: isort 
         language: system
         types: [ python ]
-        pass_filenames: false
+        files: ^src/
       
       - id: pylint
         name: pylint
-        entry: pylint --rcfile=./pylintrc src/ --ignore=test_module.py,test_train.py,test_dataset.py,main_rtf.py,sova_csv.py,trash.py --disable=W0613
+        entry: pylint --rcfile=./pylintrc --disable=W0613,C0301
         language: system
         types: [ python ]
-        pass_filenames: false
+        files: ^src/
 

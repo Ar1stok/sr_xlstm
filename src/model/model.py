@@ -1,6 +1,6 @@
 """xLSTM and Wav2Vec2-based ASR models with CTC heads."""
 import logging
-from typing import Dict, Optional
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -11,19 +11,61 @@ from xlstm import (FeedForwardConfig, mLSTMBlockConfig, mLSTMLayerConfig,
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
+    format="%(asctime)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
 
-class ASRxLSTM(nn.Module):
-    """xLSTM ASR model: MFCC → Conv frontend → xLSTM → CTC head.
+class Transpose(nn.Module):
+    """A helper layer for rearranging axes within nn.Sequential."""
+    def __init__(self, dim1: int, dim2: int):
+        super().__init__()
+        self.dim1, self.dim2 = dim1, dim2
 
-    Expects input_values: (batch, time_steps, n_mels). Applies global mel
-    normalization, conv1d feature extraction, xLSTM stack, and CTC projection.
-    Handles padding masking with finite logit suppression.
+    def forward(self, x):
+        return x.transpose(self.dim1, self.dim2)
+
+class ConvFrontend(nn.Module):
     """
+    Front end for batch training (Offline Training),
+    specially adapted for low-dimensional MFCC (13 channels).
+    Keeps the length T constant (without downsampling).
+    """
+    def __init__(self, hidden_size: int = 768, kernel_size: int = 3, dropout: float = 0.1):
+        super().__init__()
+        self.in_features = 13
 
+        self.net = nn.Sequential(
+            nn.ConstantPad1d((2, 0), 0.0),
+            nn.Conv1d(self.in_features, hidden_size // 4, kernel_size=kernel_size, dilation=1),
+            Transpose(1, 2), nn.LayerNorm(hidden_size // 4), Transpose(1, 2),
+            nn.GELU(),
+
+            nn.ConstantPad1d((4, 0), 0.0),
+            nn.Conv1d(hidden_size // 4, hidden_size // 2, kernel_size=kernel_size, dilation=2),
+            Transpose(1, 2), nn.LayerNorm(hidden_size // 2), Transpose(1, 2),
+            nn.GELU(),
+
+            nn.ConstantPad1d((8, 0), 0.0),
+            nn.Conv1d(hidden_size // 2, hidden_size, kernel_size=kernel_size, dilation=4),
+            Transpose(1, 2), nn.LayerNorm(hidden_size), Transpose(1, 2),
+            nn.GELU(),
+
+            nn.Dropout(dropout)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        x: (B, T, 13) - a batch with MFCC features
+        Returns: (B, T, hidden_size) - pre-computed features for xLSTM_stack
+        """
+        x = x.permute(0, 2, 1)
+        x = self.net(x)
+        return x.permute(0, 2, 1)
+
+
+class ASRxLSTM(nn.Module):
+    """xLSTM ASR model: MFCC -> Conv frontend -> xLSTM -> CTC head."""
     def __init__(
         self,
         num_features: int,
@@ -33,62 +75,29 @@ class ASRxLSTM(nn.Module):
         num_heads: int = 4,
         context_length: int = 1024,
         dropout: float = 0.1,
-        slstm_backend: str = 'cuda',
-        mean_global: Optional[torch.Tensor] = None,
-        std_global: Optional[torch.Tensor] = None,
+        slstm_backend: str = "cuda",
+        slstm_at: Optional[list[int]] = None,
         debug: bool = False,
     ) -> None:
-        """Initialize xLSTM ASR model.
-
-        Args:
-            num_features: Input mel-spectrogram feature dimension (n_mels).
-            hidden_size: Hidden dimension for conv and xLSTM.
-            num_blocks: Number of xLSTM blocks.
-            num_classes: CTC output vocabulary size.
-            num_heads: Number of attention heads in xLSTM.
-            context_length: xLSTM context length.
-            dropout: Dropout probability.
-            mfcc_mean: Global mel mean for normalization.
-            mfcc_std: Global mel std for normalization.
-            slstm_backend: Backend for sLSTM ('cuda', 'vanilla').
-            debug: Enable debug logging.
-        """
         super().__init__()
-        self.num_classes = num_classes
+        self.num_classes  = num_classes
         self.num_features = num_features
-        self.hidden_size = hidden_size
-        if mean_global is not None and std_global is not None:
-            self.mean_global = mean_global  # (n_mfcc, 1)
-            self.std_global = std_global    # (n_mfcc, 1)
-        else:
-            self.mean_global = None
-            self.std_global = None
-        self.debug = debug
+        self.hidden_size  = hidden_size
+        self.debug        = debug
 
-        # Conv frontend: (B, n_mels, T) → (B, hidden, T).
-        self.conv_frontend = nn.Sequential(
-            nn.Conv1d(
-                num_features,
-                hidden_size // 2,
-                kernel_size=3,
-                padding=1),
-            nn.BatchNorm1d(hidden_size // 2),
-            nn.ReLU(),
-            nn.Conv1d(
-                hidden_size // 2,
-                hidden_size,
-                kernel_size=3,
-                padding=1),
-            nn.BatchNorm1d(hidden_size),
-            nn.ReLU()
-        )
+        assert all(i < num_blocks for i in slstm_at), \
+            f"slstm_at={slstm_at} most be less then num_blocks={num_blocks}"
 
-        # Feature normalization and dropout.
-        self.feature_ln = nn.LayerNorm(hidden_size)
-        self.feature_dropout = nn.Dropout(dropout)
+        # Conv frontend
+        self.conv_frontend = ConvFrontend(hidden_size, dropout=dropout)
 
-        # xLSTM stack configuration.
+        # xLSTM config and init
         xlstm_cfg = xLSTMBlockStackConfig(
+            context_length=context_length,
+            num_blocks=num_blocks,
+            embedding_dim=hidden_size,
+            add_post_blocks_norm=True,
+            slstm_at=slstm_at,
             mlstm_block=mLSTMBlockConfig(
                 mlstm=mLSTMLayerConfig(
                     conv1d_kernel_size=4,
@@ -101,43 +110,27 @@ class ASRxLSTM(nn.Module):
                     backend=slstm_backend,
                     num_heads=num_heads,
                     conv1d_kernel_size=4,
-                    bias_init='powerlaw_blockdependent',
+                    bias_init="powerlaw_blockdependent",
                 ),
                 feedforward=FeedForwardConfig(
-                    proj_factor=1.3,
-                    act_fn='gelu',
+                    proj_factor=1.5,
+                    act_fn="gelu",
                 ),
             ),
-            context_length=context_length,
-            num_blocks=num_blocks,
-            embedding_dim=hidden_size,
-            add_post_blocks_norm=True,
-            slstm_at=[1, 3, 5, 7],
         )
         self.xlstm_stack = xLSTMBlockStack(xlstm_cfg)
 
-        # CTC linear head.
-        self.ctc_head = nn.Linear(hidden_size, num_classes)
+        self.ctc_head = nn.Sequential(
+            nn.LayerNorm(hidden_size),
+            nn.Linear(hidden_size, num_classes),
+        )
 
-    def normalize(self, x: torch.Tensor) -> torch.Tensor:
-        """Normalize MFCC using global statistics.
-
-        Args:
-            x: Input tensor (batch_size, time_steps, num_features).
-
-        Returns:
-            Normalized tensor.
+    def get_output_lengths(self, input_lengths: torch.Tensor) -> torch.Tensor:
         """
-        if self.mean_global is not None and self.std_global is not None:
-            mean = self.mean_global.to(device=x.device, dtype=x.dtype)  # (n_mfcc, 1)
-            std = self.std_global.to(device=x.device, dtype=x.dtype)    # (n_mfcc, 1)
-            x_norm = (x - mean) / (std + 1e-6)
-        else:
-            mean = x.mean(dim=-1, keepdim=True)
-            std = x.std(dim=-1, keepdim=True)
-            x_norm = (x - mean) / (std + 1e-6)
-
-        return x_norm
+        Recalculates lengths after all operations that modify T.
+        This is necessary for subsampling, in case a stride is needed.
+        """
+        return input_lengths
 
     def forward(
         self,
@@ -146,77 +139,20 @@ class ASRxLSTM(nn.Module):
         labels: Optional[torch.Tensor] = None,
         **kwargs,
     ):
-        """Forward pass.
-
-        Args:
-            input_values: Mel-spectrograms 
-              (batch_size, time_steps, num_features).
-            attention_mask: Optional (batch_size, time_steps) with one
-              for valid frames.
-            labels: Optional CTC labels (ignored for inference).
-            **kwargs: Additional keyword arguments.
-
-        Returns:
-            Dict[str, torch.Tensor] with 'logits' or raw logits tensor.
         """
-        if self.debug:
-            logger.info(
-                '[DEBUG] Input: shape=%s, range=[%.3f, %.3f]',
-                input_values.shape,
-                input_values.min().item(),
-                input_values.max().item(),
-            )
+        input_values:   (B, T, 13) - your extracted MFCC features
+        attention_mask: (B, T)     - audio padding mask (for HF Trainer)
+        labels:         (B, L)     - text token indices (optional)
+        """
+        # 1. Conv frontend: (B, T, F) -> (B, T, hidden)
+        x = self.conv_frontend(input_values)
 
-       # 1. Global normalization.
-        x = self.normalize(input_values)
-        if self.debug:
-            logger.info('[DEBUG] After norm: mean=%.3f, std=%.3f',
-                        x.mean().item(), x.std().item())
+        # 2. xLSTM
+        x = self.xlstm_stack(x)
 
+        # 3. CTC head: (B, T, num_classes) - logits
+        logits = self.ctc_head(x)
 
-        # 2. Conv frontend: (B, T, F) → (B, F, T) → conv → (B, T, hidden).
-        x = x.transpose(1, 2)       # (B, F, T)
-        x = self.conv_frontend(x)   # (B, hidden, T)
-        x = x.transpose(1, 2)       # (B, T, hidden)
-
-        if self.debug:
-            logger.info('[DEBUG] After conv: shape=%s, mean=%.3f, std=%.3f',
-                        x.shape, x.mean().item(), x.std().item())
-
-        # 3. Feature LayerNorm + dropout.
-        x = self.feature_ln(x)
-        x = self.feature_dropout(x)
-
-        if self.debug:
-            logger.info('[DEBUG] After LN+dropout:\
-                        shape=%s, mean=%.3f, std=%.13f',
-                        x.shape, x.mean().item(), x.std().item())
-
-        # 4. xLSTM stack.
-        xlstm_out = self.xlstm_stack(x)
-        if self.debug:
-            logger.info('[DEBUG] xLSTM out: shape=%s, mean=%.3f, std=%.3f',
-                        xlstm_out.shape, xlstm_out.mean().item(),
-                        xlstm_out.std().item())
-        
-        # 5. CTC head.
-        logits = self.ctc_head(xlstm_out)
-        if self.debug:
-            logger.info(
-                '[DEBUG] Logits: shape=%s, mean=%.3f, std=%.3f',
-                logits.shape, logits.mean().item(), logits.std().item(),
-            )
-
-        # 6. Mask padding frames (finite suppression for numerical stability).
-        if attention_mask is not None:
-            mask = (attention_mask == 0).unsqueeze(-1)  # (B, T, 1)
-            logits = logits.masked_fill(mask, -1e4)
-
-        if self.debug and attention_mask is not None:
-            valid_frames = attention_mask.sum().item()
-            logger.info('[DEBUG] Attention_mask: valid_frames=%f', valid_frames)
-
-        # Return logits dict for Trainer compatibility.
         if labels is not None:
-            return {'logits': logits}
+            return {"logits": logits}
         return logits

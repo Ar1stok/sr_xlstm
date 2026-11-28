@@ -1,0 +1,42 @@
+# conf/curriculum/pretrain/scan.yaml
+#
+# Profile for running the model over a corpus and recording loss values ​​(run_mode=loss_scan).
+# This is used to prepare an index for the next stage of the curriculum:
+#
+#   python src/main.py run_mode=loss_scan curriculum=pretrain/scan \
+#       checkpoint_dir=<weights from stage N> scan.output=./losses/stage<N+1>.csv
+#
+#   # Validation scan (to identify corrupted/problematic samples in the eval set):
+#   python src/main.py run_mode=loss_scan curriculum=pretrain/scan \
+#       scan.dataset=eval scan.parquet_file=valid_all.parquet \
+#       checkpoint_dir=<weights> scan.output=./losses/eval_valid_all.csv
+#
+# Differences from standard training stages:
+#   * No loss-based filtering (otherwise, we would only be scanning samples that already passed the filter);
+#   * Duration limit is set to the model's context window limit: 20 seconds = 2000 frames < 2048.
+#
+# Output format: A CSV file with the columns `wav_path`, `duration_sec`, and `loss`
+# (the loss is normalized by the number of tokens, consistent with the training process).
+
+max_audio_seconds: 20
+min_loss_threshold: null
+max_loss_threshold: null
+loss_filter: false
+buffer_size: 1024
+max_tokens: null
+shuffle: false
+alpha: 0.0
+loss_scan: null
+eval_parquet: null
+
+# Not used in scan module, but we need this for conf/trainer/hf_trainer.yaml.
+train:
+  max_steps: 1
+  eval_steps: 1000
+  save_steps: 1000
+  load_best_model_at_end: false
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-6
+  warmup_ratio: 0.1
+  lr_scheduler_type: linear

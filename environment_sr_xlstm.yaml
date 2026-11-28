@@ -38,4 +38,10 @@ dependencies:
       - mlstm_kernels
       - xlstm
       - hydra-core
-      - torchodec==0.7.0 # нужна установка вручную если не получилось
+      - safetensors==0.6.2
+      - pandas==2.3.3
+      - soundfile==0.13.1
+      - jiwer==4.0.0
+      - pyctcdecode==0.5.0
+      - kenlm==0.3.0
+      - torchcodec==0.7.0 # при проблемах с wheels ставится вручную

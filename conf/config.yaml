@@ -1,12 +1,38 @@
 defaults:
-  - datasets: golos
+  - datasets: pretrain/sova
   - models: xlstm_asr
   - trainer: hf_trainer
+  - curriculum: pretrain/stage1
   - _self_
 
-experiment_name: "xlstm_golos"
+experiment_name: "xlstm_pretrain"
 seed: 42
+
+# MFCC Noise Level.
 alpha: 0.0
+
+# Checked by the entry point: main.py - pretrain,
+# main_loss_scan.py - loss scan, main_eval.py - eval.
+run_mode: train
+
+# Beam-search decoder with KenLM for eval (pyctcdecode).
+# enabled: false or kenlm_model_path: null -> argmax.
+lm_decoder:
+  enabled: false
+  # null -> enabled ? beam_lm : greedy; or explicitly: greedy | beam | beam_lm.
+  # beam - beam search without KenLM.
+  mode: null
+  kenlm_model_path: ./language_model/ru_3gram.bin
+  unigrams_path: ./language_model/unigrams.txt
+  alpha: 0.5
+  beta: 1.0
+  num_processes: 1
+  beam_width: 100
+
+scan:
+  output: ./src/utils/loss_results.csv
+  dataset: train # dataset type: train / eval
+  parquet_file: null # Only for a specific file
 
 hydra:
   run:
@@ -17,7 +43,12 @@ hydra:
 
 output_dir: ${hydra:run.dir}
 
-checkpoint_dir: "./multirun/2026-06-14/16-51-36/0/run_info/checkpoint-25000"
+# null = training from scratch; 
+# path to the directory containing model.safetensors = initializing weights
+checkpoint_dir: null
+
+# Path to run_info/checkpoint-N for a full resume (weights + optimizer + step number)
+resume_from_checkpoint: null
 
 # Logging & Debug
 log_level: "INFO"
